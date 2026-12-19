@@ -7,7 +7,7 @@
 //   ex          種目の id
 //   set_no      その日のその種目の何セット目か（メモは 0）
 //   weight      kg。自重の種目は null
-//   reps        回数（プランクは秒）。メモは 0
+//   reps        回数（プランクは秒、スプリント8は走り終えた本数）。メモは 0
 //   memo        メモの本文（セットの行は ''）
 //   updated_at  最後に変えた時刻（ISO 形式）。同じ id は新しいほうが勝つ
 //   deleted     消したら true（行は残し、消した事実を送る）
@@ -144,8 +144,12 @@ export function mergeRemote(sets, remote) {
   return [...map.values()];
 }
 
+/** 数え方の単位：reps=回、sec=秒、hon=本（スプリント8の本数） */
+export const UNIT = { reps: { unit: '回', label: '回数' }, sec: { unit: '秒', label: '秒数' }, hon: { unit: '本', label: '本数' } };
+export const unitOf = (ex) => UNIT[ex?.unit] ?? UNIT.reps;
+
 /** 画面に出す 1 セットの文（例: 60kg × 10回） */
 export function setText(row, ex) {
-  const unit = ex?.unit === 'sec' ? '秒' : '回';
+  const { unit } = unitOf(ex);
   return row.weight == null ? `${row.reps}${unit}` : `${row.weight}kg × ${row.reps}${unit}`;
 }

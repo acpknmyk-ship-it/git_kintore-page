@@ -99,3 +99,14 @@ button.finish { width: 100%; margin-top: 16px; min-height: 52px; font-weight: 70
 .dayitem div { flex: 1; min-width: 0; }
 .dayitem ol { margin: 2px 0 0; padding-left: 22px; font-weight: 700; }
 .dayitem .fix { flex: none; color: var(--main); font-size: 14px; }
+
+/* スプリント8のタイマー */
+.sprint .big { font-size: 22px; font-weight: 700; margin: 0; text-align: center; }
+.sprint.running { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.phase { display: flex; flex-direction: column; align-items: center; border-radius: 14px; padding: 16px 8px; color: #fff; background: #57606a; }
+.phase.run { background: var(--danger); } .phase.rest { background: #1a7f37; } .phase.ready { background: var(--main); }
+.phase b { font-size: 32px; } .phase .sec { font-size: 96px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; } .phase .which { font-size: 18px; }
+button.stop { width: 100%; min-height: 52px; font-weight: 700; color: var(--danger); border: 2px solid var(--danger); }
+body.timing nav, body.timing .back, body.timing .finish, body.timing .memobox,
+body.timing .exhead, body.timing .how, body.timing .last, body.timing .sets button { display: none; }
+button.resume { width: 100%; margin-top: 8px; font-weight: 700; background: var(--warn-bg); }

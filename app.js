@@ -1,7 +1,8 @@
 // 画面と通信。記録の計算は store.js に置く。
 import * as S from './store.js';
+import * as T from './sprint.js';
 
-export const APP_VERSION = '0.3.1';
+export const APP_VERSION = '0.4.0';
 const KEY_SETS = 'kintore.sets';
 const KEY_CFG = 'kintore.cfg';
 const CHUNK = 200; // 1 回の送信で送る行数の上限
@@ -14,6 +15,8 @@ let bodySvg = '';
 let sets = load(KEY_SETS, []);
 let cfg = load(KEY_CFG, { url: '', token: '', cursor: '', lastSyncAt: '', pcAt: '' });
 let ui = { date: S.todayStr(), group: 'all', editId: null, syncing: false, syncError: '' };
+// スプリント8のタイマーの状態。mode: 'idle'（本数を決める）／'run'（動いている）／'confirm'（記録の確認）
+let tm = { mode: 'idle', rounds: null, start: 0, next: 0, tick: null, done: 0, error: '' };
 
 function load(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
@@ -135,7 +138,7 @@ function viewExercise(id) {
   const e = exOf(id);
   if (!e) return '<p class="empty">種目が見つかりません。</p>';
   const k = KIND[e.kind];
-  const unit = e.unit === 'sec' ? '秒' : '回';
+  const { unit, label } = S.unitOf(e);
   const rows = S.setsOf(sets, ui.date, id);
   const last = S.lastSession(sets, id, ui.date);
   const editing = rows.find((r) => r.id === ui.editId) || null;
@@ -166,21 +169,149 @@ function viewExercise(id) {
     ${lastHtml}
     <h3>${ui.date === S.todayStr() ? '今日' : dateLabel(ui.date)}の記録</h3>
     <ul class="sets">${list}</ul>
-    <form id="setform" class="setform">
-      <p class="note">${k.note}</p>
+    ${e.timer && (!editing || tm.mode !== 'idle') ? viewSprint() : `<form id="setform" class="setform">
+      <p class="note">${e.timer ? '走り終えた本数を入れます。' : k.note}</p>
       ${weightInput}
-      <div class="field"><label for="reps">${e.unit === 'sec' ? '秒数' : '回数'}（${unit}）</label>
+      <div class="field"><label for="reps">${label}（${unit}）</label>
         <div class="stepper"><button type="button" data-act="step" data-for="reps" data-d="-1">−1</button>
         <input id="reps" type="number" inputmode="numeric" step="1" min="1" value="${base?.reps ?? ''}">
         <button type="button" data-act="step" data-for="reps" data-d="1">＋1</button></div></div>
       <p class="error" id="formerror" role="alert"></p>
       <button class="primary" type="submit">${editing ? 'この内容に直す' : `${rows.length + 1} セット目を記録する`}</button>
       ${editing ? '<button type="button" data-act="canceledit">直すのをやめる</button>' : ''}
-    </form>
+    </form>`}
     <label class="memobox">メモ（痛み・手ごたえなど）
       <textarea id="memo" rows="2" maxlength="${S.LIMITS.memoMax}">${esc(S.getMemo(sets, ui.date, id))}</textarea>
     </label>
     <button class="finish" type="button" data-act="finish">記録を完了する</button>`;
+}
+
+// ---------- スプリント8のタイマー ----------
+
+// 開始ボタンを押してからの秒数
+// 端末の時計で数える（画面が消えて止まっていた間も、戻ったら実際の時刻に合わせるため）
+const elapsed = () => (Date.now() - tm.start) / 1000;
+const PHASE_NAME = { ready: '準備', run: '全力', rest: '休憩', done: '終了' };
+
+function viewSprint() {
+  if (tm.mode === 'run') {
+    return `<section class="sprint running" id="sprint">${sprintNow()}
+      <button type="button" class="stop" data-act="sprintstop">中止</button>
+      <p class="note">画面はつけたままにしてください（ロック中や別のアプリでは音が鳴りません）。</p></section>`;
+  }
+  if (tm.mode === 'confirm') {
+    return `<form id="sprintform" class="setform sprint" novalidate>
+      <p class="big">${tm.done}本で記録しますか？</p>
+      <div class="field"><label for="rounds">走り終えた本数（本）</label>${roundsStepper(tm.done)}</div>
+      <p class="error" id="formerror" role="alert"></p>
+      <button class="primary" type="submit">この本数で記録する</button>
+      <button type="button" data-act="sprintdiscard">記録しない</button>
+    </form>`;
+  }
+  const n = tm.rounds ?? T.defaultRounds(sets, ui.date);
+  return `<form id="sprintstart" class="setform sprint" novalidate>
+    <p class="note">全力 ${T.SPRINT.run} 秒 → 休憩 ${T.SPRINT.rest} 秒を、決めた本数くり返します。始まる前に ${T.SPRINT.ready} 秒の準備があります。</p>
+    <div class="field"><label for="rounds">走る本数（本）</label>${roundsStepper(n)}</div>
+    <p class="error" id="formerror" role="alert">${esc(tm.error)}</p>
+    <button class="primary" type="submit">タイマーを開始する</button>
+  </form>`;
+}
+
+const roundsStepper = (v) => `<div class="stepper"><button type="button" data-act="step" data-for="rounds" data-d="-1">−1</button>
+  <input id="rounds" type="number" inputmode="numeric" step="1" min="1" max="${T.SPRINT.maxRounds}" value="${v}">
+  <button type="button" data-act="step" data-for="rounds" data-d="1">＋1</button></div>`;
+
+// 動いている間の表示（区切りの名前・残り秒・何本目か）
+function sprintNow() {
+  const p = T.phaseAt(tm.rounds, elapsed());
+  const which = p.phase === 'run' ? `${p.round}本目` : p.phase === 'rest' ? `${p.round}本目のあと` : '';
+  const resume = soundOff() ? '<button type="button" class="resume" data-act="sprintsound">音が止まっています。タップで音を再開</button>' : '';
+  return `<div id="sprintnow"><div class="phase ${p.phase}"><b>${PHASE_NAME[p.phase]}</b><span class="sec">${p.remaining}</span>
+    <span class="which">${which}　全 ${tm.rounds} 本</span></div>${resume}</div>`;
+}
+
+// 音。iPhone のマナーモードでも鳴るよう、対応している端末では「再生」の扱いにする
+let audio = null;
+// ボタンを押したときに呼ぶ（iPhone は、押した操作の中でないと音を始められない）
+function audioReady() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* 古い端末は扱いを変えられない */ }
+  try {
+    audio ??= new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state !== 'running') audio.resume().catch(() => {}).finally(refreshNow);
+  } catch { audio = null; } // 音を出せない端末では、音なしでタイマーだけ動かす
+}
+// タイマーが終わったら、ほかのアプリの音（音楽など）の扱いを元に戻す
+function audioRelease() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'auto'; } catch { /* 何もしない */ }
+}
+const soundOff = () => !audio || audio.state !== 'running';
+function refreshNow() {
+  const el = document.getElementById('sprintnow');
+  if (el && tm.mode === 'run') el.outerHTML = sprintNow();
+}
+function tone(freq, start, len) {
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.frequency.value = freq; o.type = 'square';
+  g.gain.setValueAtTime(0.0001, start);
+  g.gain.exponentialRampToValueAtTime(0.5, start + 0.01);
+  g.gain.setValueAtTime(0.5, start + len - 0.03);
+  g.gain.exponentialRampToValueAtTime(0.0001, start + len);
+  o.connect(g).connect(audio.destination);
+  o.start(start); o.stop(start + len + 0.02);
+}
+function sound(type) {
+  if (!audio) return;
+  const t = audio.currentTime + 0.02;
+  if (type === 'tick') tone(880, t, 0.12); // 短いピッ
+  else if (type === 'go') tone(1320, t, 0.7); // 長いピー
+  else if (type === 'rest') { tone(660, t, 0.15); tone(660, t + 0.25, 0.15); } // ピッピッ
+  else if (type === 'end') { tone(880, t, 0.2); tone(1100, t + 0.25, 0.2); tone(1320, t + 0.5, 0.5); } // 終了
+}
+
+// 画面が自動で消えないようにする（対応していない端末では何もしない）
+let wakeLock = null; // 取れた消灯止め
+let wakeAsk = null; // 頼んでいる途中の消灯止め
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && !wakeAsk && 'wakeLock' in navigator) {
+      wakeAsk = navigator.wakeLock.request('screen');
+      const lock = await wakeAsk;
+      wakeAsk = null;
+      lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+      // 頼んでいる間にタイマーが止まっていたら、すぐ手放す
+      if (tm.mode === 'run') wakeLock = lock; else await lock.release();
+    } else if (!on && wakeLock) { const lock = wakeLock; wakeLock = null; await lock.release(); }
+  } catch { wakeAsk = null; }
+}
+
+function sprintStart(rounds) {
+  audioReady();
+  const plan = T.beeps(rounds);
+  tm = { mode: 'run', rounds, start: Date.now(), date: ui.date, next: 0, tick: null, done: 0, error: '', plan };
+  keepAwake(true);
+  tm.tick = setInterval(sprintTick, 100);
+  route();
+  document.getElementById('sprint')?.scrollIntoView({ block: 'start' });
+}
+
+function sprintTick() {
+  const t = elapsed();
+  // 予定の時刻を過ぎた音を鳴らす。1 秒より遅れたもの（画面を閉じていた間など）は鳴らさずに飛ばす
+  while (tm.next < tm.plan.length && tm.plan[tm.next].at <= t) {
+    if (t - tm.plan[tm.next].at < 1) sound(tm.plan[tm.next].type);
+    tm.next += 1;
+  }
+  if (t >= T.totalSec(tm.rounds)) { sprintEnd(tm.rounds); return; }
+  refreshNow();
+}
+
+// タイマーを止める。done 本が 1 以上なら記録の確認へ、0 なら本数を決める画面へ戻る
+function sprintEnd(done) {
+  clearInterval(tm.tick);
+  keepAwake(false);
+  audioRelease();
+  tm = done > 0 ? { ...tm, mode: 'confirm', done, tick: null } : { ...tm, mode: 'idle', tick: null, error: '' };
+  route();
 }
 
 // その日にやった種目とセットを 1 枚にまとめた画面
@@ -253,6 +384,7 @@ function route() {
   else $app.innerHTML = viewHome();
   $app.dataset.page = page || 'home';
   $app.dataset.ex = page === 'ex' ? id : '';
+  document.body.classList.toggle('timing', tm.mode === 'run');
   renderBar();
 }
 
@@ -272,7 +404,9 @@ document.addEventListener('click', (ev) => {
   else if (act === 'group') { ui.group = b.dataset.id; route(); }
   else if (act === 'step') {
     const el = document.getElementById(b.dataset.for);
-    const v = Math.max(0, (Number(el.value) || 0) + Number(b.dataset.d));
+    let v = Math.max(0, (Number(el.value) || 0) + Number(b.dataset.d));
+    if (el.max) v = Math.min(Number(el.max), v);
+    if (el.min) v = Math.max(Number(el.min), v);
     el.value = String(Math.round(v * 100) / 100);
   } else if (act === 'edit') { ui.editId = b.dataset.id; route(); }
   else if (act === 'canceledit') { ui.editId = null; route(); }
@@ -289,6 +423,16 @@ document.addEventListener('click', (ev) => {
     save();
     location.hash = '#/day';
     sync();
+  } else if (act === 'sprintstop') {
+    const done = T.doneRounds(tm.rounds, elapsed()); // 押した瞬間の本数で数える
+    if (!confirm('タイマーをやめますか？')) return;
+    sprintEnd(done);
+  } else if (act === 'sprintsound') {
+    audioReady();
+  } else if (act === 'sprintdiscard') {
+    if (!confirm('この本数を記録せずに終わりますか？')) return;
+    tm = { ...tm, mode: 'idle' };
+    route();
   } else if (act === 'goto') { ui.date = b.dataset.date; ui.editId = null; location.hash = '#/'; route(); }
 });
 
@@ -297,10 +441,23 @@ document.addEventListener('submit', async (ev) => {
   if (ev.target.id === 'setform') {
     const e = exOf($app.dataset.ex);
     const input = { weight: e.kind === 'body' ? null : num('weight'), reps: num('reps') };
-    const err = S.checkSet(input, e.kind);
+    const err = S.checkSet(input, e.kind) || (e.timer ? T.checkRounds(input.reps) : null);
     if (err) { document.getElementById('formerror').textContent = err; return; }
     sets = ui.editId ? S.editSet(sets, ui.editId, input) : S.addSet(sets, { date: ui.date, ex: e.id, ...input });
     ui.editId = null;
+    save(); route(); syncSoon();
+  } else if (ev.target.id === 'sprintstart') {
+    const n = num('rounds');
+    tm.error = T.checkRounds(n) || '';
+    if (tm.error) { document.getElementById('formerror').textContent = tm.error; return; }
+    tm.rounds = n;
+    sprintStart(n);
+  } else if (ev.target.id === 'sprintform') {
+    const n = num('rounds');
+    const err = T.checkRounds(n);
+    if (err) { document.getElementById('formerror').textContent = err; return; }
+    sets = S.addSet(sets, { date: tm.date ?? ui.date, ex: $app.dataset.ex, weight: null, reps: n }); // 走り始めた日で記録
+    tm = { ...tm, mode: 'idle', rounds: n };
     save(); route(); syncSoon();
   } else if (ev.target.id === 'cfgform') {
     const out = document.getElementById('cfgresult');
@@ -331,9 +488,22 @@ document.addEventListener('change', (ev) => {
   }
 });
 
-window.addEventListener('hashchange', () => { ui.editId = null; route(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => {
+  // タイマーが動いている間は、ほかの画面へ移らない（移ると中止ボタンが見えなくなるため）
+  if (tm.mode === 'run') {
+    if (location.hash !== '#/ex/' + T.SPRINT.ex) history.replaceState(null, '', '#/ex/' + T.SPRINT.ex);
+    route();
+    document.getElementById('sprint')?.scrollIntoView({ block: 'start' });
+    return;
+  }
+  ui.editId = null; route(); window.scrollTo(0, 0);
+});
 window.addEventListener('online', sync);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (tm.mode === 'run') { keepAwake(true); audioReady(); } // 戻ってきたら画面の消灯止めと音をやり直す
+  sync();
+});
 
 async function start() {
   try {

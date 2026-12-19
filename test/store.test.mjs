@@ -108,7 +108,7 @@ test('種目の一覧：id が重ならず、絵のファイルと部位の名�
     assert.match(e.id, /^[a-z0-9_]+$/);
     assert.ok(groups.has(e.group), e.id);
     assert.ok(['barbell', 'dumbbell', 'body'].includes(e.kind), e.id);
-    assert.ok(['reps', 'sec'].includes(e.unit), e.id);
+    assert.ok(['reps', 'sec', 'hon'].includes(e.unit), e.id);
     if (e.img) assert.ok(existsSync(new URL('../' + e.img, import.meta.url)), e.img);
     assert.ok(e.muscles.length > 0, e.id);
     for (const m of e.muscles) {
