@@ -1,0 +1,2 @@
+# 本人が OK した確定テスト。AI は書き換えない（~/.claude/hooks/test-lock.js が止める）
+09ce5bdee4d6eb70ec4afd3d090c96e0a9156ccf4bcb3e7075c2d32f7404635f  test/sprint8.test.mjs
