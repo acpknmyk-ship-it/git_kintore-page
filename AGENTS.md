@@ -27,3 +27,4 @@ iPhone のホーム画面に置いて使う、筋トレの記録アプリの画�
 - 画面：`node tools/serve.mjs` → http://localhost:5183/git_kintore-page/ をスマホ幅で開き、記録・直す・消す・メモ・履歴を確かめる
 - 送受信：非公開側の `node tools/fake-gas.mjs`（GAS のまね）を起動し、設定画面にその URL と試験用の合言葉を入れる
 - 画面を変えたら `app.js` の `APP_VERSION` を上げる
+- 公開の反映：push のあと、公開先の `app.js` の版番号（`sw.js` は CACHE 名）が新しくなるまで `curl` で確かめる（回数の上限を決める）。GitHub Pages は最大 10 分古いファイルを返す。版番号を画面に出し、iPhone では一度閉じて開き直してもらう
