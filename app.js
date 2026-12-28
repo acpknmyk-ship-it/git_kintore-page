@@ -1,11 +1,12 @@
 // 画面と通信。記録の計算は store.js に置く。
 import * as S from './store.js';
 import * as T from './sprint.js';
+import * as Y from './sync.js';
+import { isReady, readyText, keepInputs } from './offline.js';
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.0';
 const KEY_SETS = 'kintore.sets';
 const KEY_CFG = 'kintore.cfg';
-const CHUNK = 200; // 1 回の送信で送る行数の上限
 
 const $app = document.getElementById('app');
 const $bar = document.getElementById('syncbar');
@@ -14,7 +15,7 @@ let data = { groups: [], muscles: {}, exercises: [] };
 let bodySvg = '';
 let sets = load(KEY_SETS, []);
 let cfg = load(KEY_CFG, { url: '', token: '', cursor: '', lastSyncAt: '', pcAt: '' });
-let ui = { date: S.todayStr(), group: 'all', editId: null, syncing: false, syncError: '' };
+let ui = { date: S.todayStr(), group: 'all', editId: null };
 // スプリント8のタイマーの状態。mode: 'idle'（本数を決める）／'run'（動いている）／'confirm'（記録の確認）
 let tm = { mode: 'idle', rounds: null, start: 0, next: 0, tick: null, done: 0, error: '' };
 
@@ -51,13 +52,14 @@ function bodyMap(muscles) {
 
 // ---------- 通信 ----------
 
-async function post(body) {
+async function post(body, signal) {
   const res = await fetch(cfg.url, {
     method: 'POST',
     // text/plain にして、ブラウザの事前確認（preflight）を避ける
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({ token: cfg.token, sent_at: new Date().toISOString(), client: 'app', ...body }),
     redirect: 'follow',
+    signal,
   });
   let json;
   try { json = await res.json(); } catch { throw new Error(`送り先の返事を読めませんでした（${res.status}）`); }
@@ -65,29 +67,21 @@ async function post(body) {
   return json;
 }
 
-async function sync() {
-  if (ui.syncing) return;
-  if (!cfg.url || !cfg.token) return;
-  ui.syncing = true; ui.syncError = ''; renderBar();
-  try {
-    let pending = S.unsynced(sets).map(S.toWire);
-    do {
-      const part = pending.slice(0, CHUNK);
-      pending = pending.slice(CHUNK);
-      const json = await post({ action: 'sync', since: cfg.cursor || '', rows: part });
-      sets = S.mergeRemote(S.markSynced(sets, part), json.rows || []);
-      cfg.cursor = json.cursor || cfg.cursor;
-      cfg.pcAt = json.pc_at || cfg.pcAt;
-      cfg.lastSyncAt = new Date().toISOString();
-      save();
-    } while (pending.length);
-  } catch (e) {
-    ui.syncError = navigator.onLine ? e.message : '電波がありません';
-  } finally {
-    ui.syncing = false;
-    route();
-  }
-}
+const syncer = Y.createSyncer({
+  getSets: () => sets,
+  setSets: (next) => { sets = next; },
+  getCfg: () => cfg,
+  save,
+  send: post,
+  isOnline: () => navigator.onLine,
+  onStart: () => renderBar(),
+  // 中身が変わらなければ上の帯だけ直す。作り直すときも、書きかけの入力は残す
+  onEnd: ({ changed }) => {
+    if (changed || $app.dataset.page === 'settings') keepInputs(document, route);
+    else renderBar();
+  },
+});
+const sync = () => syncer.run();
 
 let syncTimer = null;
 function syncSoon() {
@@ -96,14 +90,10 @@ function syncSoon() {
 }
 
 function renderBar() {
-  const n = S.unsynced(sets).length;
-  let cls = 'ok', text = '';
-  if (!cfg.url || !cfg.token) { cls = 'warn'; text = `送り先が未設定です（端末の中だけに保存：${n} 件）`; }
-  else if (ui.syncing) { cls = 'info'; text = '送信中…'; }
-  else if (n > 0) { cls = 'warn'; text = `未送信 ${n} 件${ui.syncError ? '：' + ui.syncError : ''}`; }
-  else if (ui.syncError) { cls = 'warn'; text = `受信できませんでした：${ui.syncError}`; }
-  else { text = 'すべて送信済み'; }
-  const btn = cfg.url && cfg.token && !ui.syncing ? '<button data-act="sync">いま送る</button>' : '';
+  const { cls, text } = Y.barState({
+    configured: Boolean(cfg.url && cfg.token), syncing: syncer.syncing, pending: S.unsynced(sets).length, error: syncer.error,
+  });
+  const btn = cfg.url && cfg.token && !syncer.syncing ? '<button data-act="sync">いま送る</button>' : '';
   $bar.className = 'syncbar ' + cls;
   $bar.innerHTML = `<span>${esc(text)}</span>${btn}`;
 }
@@ -367,10 +357,17 @@ function viewSettings() {
       <dt>端末の中の記録</dt><dd>${sets.filter((r) => !r.deleted).length} 件（未送信 ${S.unsynced(sets).length} 件）</dd>
       <dt>最後に送受信できた時刻</dt><dd>${t(cfg.lastSyncAt)}</dd>
       <dt>PC が最後に取り込んだ時刻</dt><dd>${t(cfg.pcAt)}</dd>
+      <dt>圏外で使う準備</dt><dd id="ready">確認中…</dd>
       <dt>版</dt><dd>${APP_VERSION}</dd>
     </dl>
     <p class="note">未送信の記録が残っているあいだは、ホーム画面のアイコンを消さないでください（端末の中の記録も消えます）。</p>
     <p class="note">絵の一部は「いらすとや」の素材です。</p>`;
+}
+
+async function showReady() {
+  const ready = await isReady(globalThis.caches).catch(() => false);
+  const el = document.getElementById('ready');
+  if (el) el.textContent = readyText(ready);
 }
 
 function route() {
@@ -380,7 +377,7 @@ function route() {
   if (page === 'ex') $app.innerHTML = viewExercise(id);
   else if (page === 'day') $app.innerHTML = viewDay();
   else if (page === 'history') $app.innerHTML = viewHistory();
-  else if (page === 'settings') $app.innerHTML = viewSettings();
+  else if (page === 'settings') { $app.innerHTML = viewSettings(); showReady(); }
   else $app.innerHTML = viewHome();
   $app.dataset.page = page || 'home';
   $app.dataset.ex = page === 'ex' ? id : '';
@@ -467,7 +464,7 @@ document.addEventListener('submit', async (ev) => {
     if (!cfg.url || !cfg.token) { out.textContent = '保存しました（送り先が空なので、通信テストはしていません）。'; renderBar(); return; }
     out.textContent = '通信テスト中…';
     try {
-      await post({ action: 'ping' });
+      await Y.withTimeout(post, { action: 'ping' });
       out.textContent = '通信テストに成功しました。続けて記録を送受信します。';
       sync();
     } catch (e) {
@@ -505,7 +502,20 @@ document.addEventListener('visibilitychange', () => {
   sync();
 });
 
+// 端末への保存を受け持つ仕組み（sw.js）。新しい版が無いかは、開くたびと戻ってきたときに確かめる
+function registerSw() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+  // 保存が終わったら、設定画面の表示を直す
+  navigator.serviceWorker.ready.then(showReady).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', showReady);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {});
+  });
+}
+
 async function start() {
+  registerSw();
   try {
     const [d, svg] = await Promise.all([
       fetch('exercises.json').then((r) => r.json()),
@@ -519,6 +529,6 @@ async function start() {
   }
   route();
   sync();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  Y.startRetry(syncer, { pending: () => S.unsynced(sets).length, isVisible: () => document.visibilityState === 'visible' });
 }
 start();
