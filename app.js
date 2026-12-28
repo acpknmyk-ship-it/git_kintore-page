@@ -15,7 +15,7 @@ let data = { groups: [], muscles: {}, exercises: [] };
 let bodySvg = '';
 let sets = load(KEY_SETS, []);
 let cfg = load(KEY_CFG, { url: '', token: '', cursor: '', lastSyncAt: '', pcAt: '' });
-let ui = { date: S.todayStr(), group: 'all', editId: null };
+let ui = { date: S.todayStr(), today: S.todayStr(), group: 'all', editId: null };
 // スプリント8のタイマーの状態。mode: 'idle'（本数を決める）／'run'（動いている）／'confirm'（記録の確認）
 let tm = { mode: 'idle', rounds: null, start: 0, next: 0, tick: null, done: 0, error: '' };
 
@@ -75,9 +75,12 @@ const syncer = Y.createSyncer({
   send: post,
   isOnline: () => navigator.onLine,
   onStart: () => renderBar(),
-  // 中身が変わらなければ上の帯だけ直す。作り直すときも、書きかけの入力は残す
+  // 入力欄を使っている間は作り直さない（変換やキーボードが途切れるため）。
+  // 設定画面は、件数と時刻の表示だけを直す
   onEnd: ({ changed }) => {
-    if (changed || $app.dataset.page === 'settings') keepInputs(document, route);
+    const typing = document.activeElement?.matches('input, textarea');
+    if ($app.dataset.page === 'settings') { $app.querySelector('.info').innerHTML = settingsInfo(); showReady(); renderBar(); }
+    else if (changed && !typing) keepInputs(document, route);
     else renderBar();
   },
 });
@@ -342,8 +345,17 @@ function viewHistory() {
     </section>`).join('');
 }
 
-function viewSettings() {
+function settingsInfo() {
   const t = (iso) => (iso ? new Date(iso).toLocaleString('ja-JP') : 'まだありません');
+  return `
+      <dt>端末の中の記録</dt><dd>${sets.filter((r) => !r.deleted).length} 件（未送信 ${S.unsynced(sets).length} 件）</dd>
+      <dt>最後に送受信できた時刻</dt><dd>${t(cfg.lastSyncAt)}</dd>
+      <dt>PC が最後に取り込んだ時刻</dt><dd>${t(cfg.pcAt)}</dd>
+      <dt>圏外で使う準備</dt><dd id="ready">確認中…</dd>
+      <dt>版</dt><dd>${APP_VERSION}</dd>`;
+}
+
+function viewSettings() {
   return `
     <h2>設定</h2>
     <p class="note">この画面は、ホーム画面のアイコンから開いた状態で設定してください（Safari で開いたときの設定は、アイコンから開いたときには引き継がれません）。</p>
@@ -353,12 +365,7 @@ function viewSettings() {
       <button class="primary" type="submit">保存して通信テスト</button>
       <p id="cfgresult" role="status"></p>
     </form>
-    <dl class="info">
-      <dt>端末の中の記録</dt><dd>${sets.filter((r) => !r.deleted).length} 件（未送信 ${S.unsynced(sets).length} 件）</dd>
-      <dt>最後に送受信できた時刻</dt><dd>${t(cfg.lastSyncAt)}</dd>
-      <dt>PC が最後に取り込んだ時刻</dt><dd>${t(cfg.pcAt)}</dd>
-      <dt>圏外で使う準備</dt><dd id="ready">確認中…</dd>
-      <dt>版</dt><dd>${APP_VERSION}</dd>
+    <dl class="info">${settingsInfo()}
     </dl>
     <p class="note">未送信の記録が残っているあいだは、ホーム画面のアイコンを消さないでください（端末の中の記録も消えます）。</p>
     <p class="note">絵の一部は「いらすとや」の素材です。</p>`;
@@ -495,10 +502,19 @@ window.addEventListener('hashchange', () => {
   }
   ui.editId = null; route(); window.scrollTo(0, 0);
 });
+// 開いたまま日付が変わっていたら、「今日」を選んでいた場合は新しい今日にする
+function rollDate() {
+  const today = S.todayStr();
+  if (today === ui.today) return;
+  if (ui.date === ui.today) { ui.date = today; ui.editId = null; }
+  ui.today = today;
+  keepInputs(document, route);
+}
 window.addEventListener('online', sync);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (tm.mode === 'run') { keepAwake(true); audioReady(); } // 戻ってきたら画面の消灯止めと音をやり直す
+  else rollDate();
   sync();
 });
 
@@ -506,8 +522,9 @@ document.addEventListener('visibilitychange', () => {
 function registerSw() {
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
-  // 保存が終わったら、設定画面の表示を直す
-  navigator.serviceWorker.ready.then(showReady).catch(() => {});
+  // 保存が終わったら、設定画面の表示を直す。端末の保存が消えていたら、取り直しを頼む
+  navigator.serviceWorker.ready.then((r) => { r.active?.postMessage('save'); showReady(); }).catch(() => {});
+  navigator.serviceWorker.addEventListener('message', showReady);
   navigator.serviceWorker.addEventListener('controllerchange', showReady);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {});

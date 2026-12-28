@@ -23,7 +23,7 @@ iPhone のホーム画面に置いて使う、筋トレの記録アプリの画�
 
 ## 確認
 
-- `npm test`（`node --test`。`test/` の中のテストを全部走らせる。`test/sprint8.test.mjs` は確定テスト）
+- `npm test`（`node --test`。`test/` の中のテストを全部走らせる。`test/sprint8.test.mjs` と `test/offline.test.mjs` は確定テスト）
 - 画面：`node tools/serve.mjs` → http://localhost:5183/git_kintore-page/ をスマホ幅で開き、記録・直す・消す・メモ・履歴を確かめる
 - 送受信：非公開側の `node tools/fake-gas.mjs`（GAS のまね）を起動し、設定画面にその URL と試験用の合言葉を入れる
 - 画面のファイル（絵・種目の一覧も）を変えたら、`app.js` の `APP_VERSION` と `sw.js` の `CACHE` を一緒に上げる。上げないと iPhone に届かない（テストは 2 つがそろっていることを確かめる）

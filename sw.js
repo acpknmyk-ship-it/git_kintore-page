@@ -25,6 +25,14 @@ self.addEventListener('install', (ev) => {
   ev.waitUntil(saveAll().then(() => self.skipWaiting()));
 });
 
+// 端末の保存だけが消えた場合は install が動かないので、画面から頼まれたら取り直す
+self.addEventListener('message', (ev) => {
+  if (ev.data !== 'save') return;
+  ev.waitUntil(
+    caches.open(CACHE).then((c) => c.match(READY)).then((hit) => hit || saveAll().then(() => ev.source?.postMessage('saved'))).catch(() => {}),
+  );
+});
+
 self.addEventListener('activate', (ev) => {
   // 同じ置き場を、ほかの自作アプリも使うので、このアプリの古い保存だけを消す
   ev.waitUntil(
